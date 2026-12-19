@@ -9,6 +9,7 @@ from safetensors.numpy import save_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hook"))
 import aft  # noqa: E402
+from refine import fit  # noqa: E402
 
 rng = np.random.default_rng(0)
 A, B = rng.standard_normal((4, 16)).astype(np.float32), rng.standard_normal((8, 4)).astype(np.float32)
@@ -27,4 +28,15 @@ def grid(n, shift=3.0):
 
 step = aft.TEACHER_STEPS // aft.STUDENT_STEPS
 assert np.allclose(grid(aft.TEACHER_STEPS)[::step], grid(aft.STUDENT_STEPS))
+# Recover a known per-channel correction on unseen frames, including a save/load round trip.
+x = rng.standard_normal((256, 128, 5)).astype(np.float32)
+y = x[..., 0] + 0.1 * x[..., 1] - 0.05 * x[..., 4]
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d) / "refine.safetensors"
+    save_file({"residual": fit(x[:192], y[:192])}, path)
+    prediction = aft.correct(x[192:], aft.read_head(path))
+    assert np.max(np.abs(prediction - y[192:])) < 0.002
+    save_file({"residual": np.full((128, 5), np.nan, np.float32)}, path)
+    with np.testing.assert_raises(ValueError):
+        aft.read_head(path)
 print("selftest ok")

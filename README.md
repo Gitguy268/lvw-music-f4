@@ -2,19 +2,36 @@
 
 # LvW-Music-f4
 
-A 4-step DiT for ACE Music v1 Flash. It renders each 30.72 s window in 4 model passes instead of 16, trained on a MacBook Air M4.
+A four-step diffusion transformer for ACE Music v1 Flash, trained on a MacBook Air M4. It renders a 30.72 second window in four Euler passes.
 
 [Model](https://huggingface.co/Lucasgitguy-co/LvW-Music-f4) · [Results](#results) · [Use it](#use-it) · [Train it yourself](#train-it-yourself)
 
-![License](https://img.shields.io/badge/code-Apache--2.0-blue) ![Weights](https://img.shields.io/badge/weights-ACE%20Music%20v1%20Flash%20Community%20License-orange) ![Gate](https://img.shields.io/badge/release%20gate-passed-brightgreen) ![DiT](https://img.shields.io/badge/DiT%20passes-4%20instead%20of%2016-informational)
+![License](https://img.shields.io/badge/code-Apache--2.0-blue) ![Weights](https://img.shields.io/badge/weights-ACE%20Music%20v1%20Flash%20Community%20License-orange) ![Gate](https://img.shields.io/badge/original%20f4%20gate-passed-brightgreen) ![DiT](https://img.shields.io/badge/DiT%20passes-4%20Euler-informational)
 
 </div>
 
-Based on [ACE Music v1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash) by [ACE Music](https://acemusic.ai). Flash writes a song as music tokens with a language model, then a 2B diffusion transformer (DiT) turns each window of tokens into an audio latent with 16 passes (AB3 solver). I trained a LoRA on that DiT so that 4 plain Euler steps follow the path the 16-pass solver takes. Everything stays in Python and runs through the upstream code unchanged; the result is a drop-in `dit/` folder.
+Based on [ACE Music v1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash) by [ACE Music](https://acemusic.ai). Flash writes music tokens, then a diffusion transformer (DiT) turns them into audio latents. I trained a rank 32 LoRA to follow a 17-pass AB3 teacher in four Euler steps. The language model and audio decoder are unchanged.
 
 Not affiliated with or endorsed by ACE Music or TimeDomain, Inc.
 
+## Flash 0.3.2 update
+
+[Listen to a 12 second jazz trio sample](https://huggingface.co/Lucasgitguy-co/LvW-Music-f4/blob/main/samples/jazz-trio-refined.flac) · [Scores by window](results/refine.json)
+
+The optional `refine.safetensors` correction uses the four predictions f4 already makes. It leaves the original LoRA, merged DiT and overlap frames unchanged. I trained 640 coefficients on a MacBook Air M4 by fitting a ridge regression for each of the 128 latent channels. Each channel uses its final value and four predicted velocities to estimate the residual to the AB3 teacher.
+
+Training used 10,240 new frames from 16 windows across eight training songs. I kept the original eight test songs separate, replayed f4 with the same noise, music tokens and teacher overlap, then decoded all new frames. Lower scores mean a closer match to the 17-pass AB3 teacher.
+
+| Windows | f4 latent error | Refined latent error | f4 spectral distance | Refined spectral distance |
+| --- | ---: | ---: | ---: | ---: |
+| All 24 | 0.1343 | 0.1302 | 3.126 dB | 3.065 dB |
+| 16 continuations including tails | 0.1408 | 0.1365 | 3.317 dB | 3.247 dB |
+
+The correction passed the check requiring both means to fall overall and on continuations. Latent error fell on 19 of 24 windows and spectral distance fell on 21 of 24. Each window counts equally, including short endings. These are matched window tests. They do not measure listener preference or drift across an entire song.
+
 ## Results
+
+The following full-window scores and timings are from the original December 14 run with Flash 0.1.2. They compare against AB3. Flash 0.3.2 defaults to midpoint and the original timings do not measure that default.
 
 24 held-out windows from 8 songs whose prompts were not in training (first windows, continuation windows and short tails). Every config renders the same tokens, lyrics and noise. Distances are to the 17-pass teacher (AB3 with 16 intervals). Spectral distance is a multi-resolution log-spectral distance of the decoded audio, in dB. Times are the MLX DiT on a MacBook Air M4 (16 GB), one 768-frame window.
 
@@ -59,53 +76,56 @@ On NVIDIA, upstream already compiles the DiT with TorchInductor when `ACEMUSIC_C
 
 ## Use it
 
-Install ACE Music v1 Flash and its models as its [install guide](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/docs/INSTALL.md) says. Then fetch this DiT:
-
-```sh
-hf download Lucasgitguy-co/LvW-Music-f4 --include "dit/*" --local-dir lvw-music-f4
-```
-
-Use `lvw-music-f4/dit` in place of the `dit` folder in your models folder and ask for 4 Euler steps. Over the HTTP API that is `"sampler": "euler", "steps": 4` in the request. With the upstream Python command line, which always asks for AB3, the hook in this repository sets the solver:
-
-```sh
-PYTHONPATH=path/to/lvw-music-f4/hook AFT_STEPS=4 AFT_SAMPLER=euler \
-  python -m acemusic.generate --dit lvw-music-f4/dit --caption "..." --lyrics "..." --out runs
-```
-
-The hook can also add the adapter at load time instead of using the merged folder: `AFT_LORA=adapter.safetensors` with the original `dit`. Only the MLX backend reads the hook; PyTorch needs the merged folder.
-
-The DiT is only one part of the pipeline. On the M4 the audio decoder now takes longer than the DiT (15 to 19 s per window), so a whole song is about 1.8 times faster, not 4.
-
-## Train it yourself
-
-Needs an Apple silicon Mac with 16 GB, about 8 GB for models and 2 GB for data. The teacher here is AB3 with 16 intervals, one more than the upstream default, so its nodes contain the 4-step grid.
+Tested with [Flash 0.3.2 at `7b52555`](https://github.com/ACE-Music/ACE-Music-V1-Flash/tree/7b525551f3419b2e106d848f5ed413a2f0b0c84a) and [weights `24af681`](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/tree/24af681c6be59f85cca8213a898de2e0b854ea04). Use the MLX worker on Apple silicon. The Flash LoRA picker targets the language model. This adapter targets the DiT.
 
 ```sh
 git clone https://github.com/ACE-Music/ACE-Music-V1-Flash upstream
-hf download ACE-Music/ACE-Music-V1-Flash --local-dir models \
+git -C upstream checkout 7b525551f3419b2e106d848f5ed413a2f0b0c84a
+uv venv -p 3.13 .venv
+source .venv/bin/activate
+uv pip install -e "upstream[mlx]"
+hf download ACE-Music/ACE-Music-V1-Flash --revision 24af681c6be59f85cca8213a898de2e0b854ea04 --local-dir models \
   --include "config.json" "LICENSE" "decoder/*" "dit/*" "lm-mlx-4bit/*"
-uv venv -p 3.13 .venv && VIRTUAL_ENV=.venv uv pip install -e "upstream[mlx,pytorch]" peft
+hf download Lucasgitguy-co/LvW-Music-f4 --local-dir release \
+  --include "adapter.safetensors" "refine.safetensors" "LICENSE" "NOTICE"
+PYTHONPATH="$PWD/hook" AFT_STEPS=4 AFT_SAMPLER=euler AFT_LORA="$PWD/release/adapter.safetensors" \
+  AFT_REFINE="$PWD/release/refine.safetensors" \
+  python -m acemusic.generate --models "$PWD/models" --target "$PWD/models/lm-mlx-4bit" \
+  --drafter "$PWD/models/no-drafter" --caption "Instrumental jazz trio, brushed drums, warm double bass, soft piano" \
+  --duration 12 --seed 41 --out runs
+```
+
+Omit `AFT_REFINE` to run the original f4. The correction requires streaming windows, four Euler steps and guidance scale 1. The hook works only with MLX. If using the merged `dit/` from Hugging Face, pass `--dit /path/to/dit` and remove `AFT_LORA` to avoid applying the adapter twice. With PyTorch use the merged weights and explicitly select four Euler steps in the sampler.
+
+## Train it yourself
+
+Start with the setup above. The original training run recorded the teacher with Flash `f2a5da7`. The updated recorder requests 16 AB3 intervals explicitly so the saved states line up with the four Euler steps. New generations can differ by runtime version.
+
+```sh
+uv pip install -e "upstream[mlx,pytorch]" peft
 .venv/bin/python make_data.py heldout   # 8 songs, about 25 min
 .venv/bin/python make_data.py train     # 70 songs, about 5 h
 .venv/bin/python train.py --steps 1000  # about 2.5 h
 .venv/bin/python gate.py ckpt/adapter-01000.safetensors
 .venv/bin/python bench.py ckpt/adapter-01000.safetensors
 .venv/bin/python merge.py ckpt/adapter-01000.safetensors merged
+.venv/bin/python refine.py
 ```
 
-Every step resumes where it stopped. `python3 selftest.py` checks the adapter format and the grid without models.
+To fit just the correction, use the downloaded `release/adapter.safetensors` as `ckpt/adapter-01000.safetensors` with the training and held-out data. Only data generation and LoRA training support resume. `python3 selftest.py` checks the adapter format and the grid without models.
 
 | File | What it does |
 | --- | --- |
 | `hook/aft.py` | Patches the upstream MLX DiT worker: records teacher windows, sets steps and solver, adds an adapter at load |
 | `make_data.py` | Runs the upstream pipeline on the built-in examples with the hook recording |
 | `train.py` | Trains the LoRA in PyTorch on MPS |
+| `refine.py` | Fits the correction and scores it against the original f4 |
 | `gate.py` | Scores student and baselines against the teacher on held-out windows (MLX) |
 | `bench.py` | Times PyTorch eager, `torch.compile` and float16 |
 | `merge.py` | Writes the drop-in `dit/` folder |
 
 ## Licence
 
-The code here is Apache-2.0 ([LICENSE](LICENSE)). The adapter and the merged DiT were trained on outputs of ACE Music v1 Flash, so they are Model Derivatives under the [ACE Music v1 Flash Community License Agreement](LICENSE-MODEL), with its use policy, attribution and commercial terms. See [NOTICE](NOTICE).
+The code here is Apache-2.0 ([LICENSE](LICENSE)). The adapter, correction and merged DiT were trained on outputs of ACE Music v1 Flash, so they are Model Derivatives under the [ACE Music v1 Flash Community License Agreement](LICENSE-MODEL), with its use policy, attribution and commercial terms. See [NOTICE](NOTICE).
 
 ACE Music: https://acemusic.ai

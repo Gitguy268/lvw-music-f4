@@ -4,6 +4,7 @@ AFT_RECORD=DIR     save each DiT window's inputs and the teacher's states at the
 AFT_EXTRA_SEEDS=N  also render each window with N more noise seeds and save those (recording only)
 AFT_STEPS, AFT_SAMPLER  override the solver the pipeline asks for (16/ab3 when recording)
 AFT_LORA=FILE      add a trained adapter to the DiT backbone when it loads
+AFT_REFINE=FILE    correct newly generated frames with the optional f4 residual head
 AFT_TIMES=FILE     append one JSON line per DiT window with its seconds and NFE
 """
 
@@ -37,11 +38,48 @@ def condition_key(condition):
     return hashlib.sha1(json.dumps(condition, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
+def features(dit, generate, ids, condition, reference, **kwargs):
+    """Reuse the four MLX predictions. Original reference and overlap rows stay untouched."""
+    import mlx.core as mx
+
+    predictions = []
+    forward = dit.forward
+
+    def capture(*args):
+        value = forward(*args)
+        predictions.append(value)
+        return value
+
+    dit.forward = capture
+    try:
+        latent, info = generate(dit, ids, condition, reference, **kwargs)
+    finally:
+        dit.forward = forward
+    if len(predictions) != STUDENT_STEPS or info["sampler"] != "euler":
+        raise ValueError("The f4 residual head needs four Euler passes at scale 1")
+    new = slice(len(reference), len(latent))
+    x = mx.stack([latent[new]] + [v[new].astype(mx.float32) for v in predictions], axis=-1)
+    return latent, info, x
+
+
+def read_head(path):
+    weights = load_file(path)["residual"]
+    if weights.shape != (128, 5) or weights.dtype != np.float32 or not np.isfinite(weights).all():
+        raise ValueError("Invalid LvW-Music-f4 residual head")
+    return weights
+
+
+def correct(x, weights):
+    return x[..., 0] + (x * weights).sum(axis=-1)
+
+
 def install():
     import mlx.core as mx
     from acemusic.backend.mlx import dit as D
 
+    default_sampler = getattr(D, "DEFAULT_SAMPLER", "ab3")
     record = os.environ.get("AFT_RECORD")
+    refine = os.environ.get("AFT_REFINE")
     extra = int(os.environ.get("AFT_EXTRA_SEEDS", "0"))
     times = os.environ.get("AFT_TIMES")
     orig_ab3, orig_generate, orig_init = D.ab3, D.AceMusicFlashDiT.generate, D.AceMusicFlashDiT.__init__
@@ -62,6 +100,8 @@ def install():
 
     def init(self, assets):
         orig_init(self, assets)
+        if refine:
+            self.residual = mx.array(read_head(refine))
         lora = os.environ.get("AFT_LORA")  # read per load, so one process can load both models
         if lora:
             # Before the first call: mx.compile captures the weights when it traces.
@@ -89,11 +129,19 @@ def install():
         np.savez(out / name, ids=np.asarray(ids, np.int32), reference=np.asarray(reference, np.float32).reshape(-1, 128),
                  redo=redo, seed=seed, cond=key, states=nodes)
 
-    def generate(self, ids, condition, reference, *, seed, redo, steps, scale, sampler="ab3", noise=None, full_context=False):
+    def generate(self, ids, condition, reference, *, seed, redo, steps, scale, sampler=default_sampler, noise=None, full_context=False):
         steps = int(os.environ.get("AFT_STEPS", steps))
         sampler = os.environ.get("AFT_SAMPLER", sampler)
         call = dict(redo=redo, steps=steps, scale=scale, sampler=sampler, full_context=full_context)
-        result = orig_generate(self, ids, condition, reference, seed=seed, noise=noise, **call)
+        if refine:
+            if record or (steps, sampler, scale) != (4, "euler", 1.0) or full_context:
+                raise ValueError("AFT_REFINE needs streaming f4, four Euler steps, scale 1 and no recording")
+            latent, info, x = features(self, orig_generate, ids, condition, reference, seed=seed, noise=noise, **call)
+            latent = mx.concatenate((latent[:len(reference)], correct(x, self.residual)))
+            mx.eval(latent)
+            result = latent, info
+        else:
+            result = orig_generate(self, ids, condition, reference, seed=seed, noise=noise, **call)
         if times:
             with open(times, "a") as f:
                 f.write(json.dumps({k: result[1][k] for k in ("frames", "seconds", "nfe", "sampler")}) + "\n")

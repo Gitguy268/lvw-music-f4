@@ -30,3 +30,14 @@ Mac (M4, 16 GB), store on SDrive, publish code on GitHub and weights on Hugging 
 - Bench (PyTorch MPS): teacher 31.7 s, student 8.0 s; torch.compile fails on MPS (Inductor Metal SyntaxError);
   fp16 no faster. Whole song via pipeline with merged/dit: 1:42 vs ~3:00, 3.47 dB from the teacher's song.
 - Published: GitHub Gitguy268/lvw-music-f4 (public). HF Lucasgitguy-co/LvW-Music-f4 (public, 2026-12-14): adapter, merged dit/, card, scores, samples; sizes checked against local.
+
+## 2026-12-19
+
+Updated the MLX setup from Flash 0.1.2 to 0.3.2 at `7b52555`. The Flash base remains `24af681`. Recording explicitly selects AB3 because upstream now defaults to midpoint. The f4 LoRA and merged DiT are unchanged.
+
+Trained the optional 640 coefficient correction on 16 windows. The paired test passed on 24 held-out windows. The original f4 scores reproduced with the new runtime. The example command produced 576,000 stereo frames at 48 kHz in four Euler passes.
+
+| Windows | f4 latent error | Refined latent error | f4 spectral distance | Refined spectral distance |
+| --- | ---: | ---: | ---: | ---: |
+| All 24 | 0.1343 | 0.1302 | 3.126 dB | 3.065 dB |
+| 16 continuations including tails | 0.1408 | 0.1365 | 3.317 dB | 3.247 dB |

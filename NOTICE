@@ -4,7 +4,7 @@ Not affiliated with or endorsed by ACE Music or TimeDomain, Inc.
 
 The code in this repository (hook/, *.py) is licensed under the Apache License 2.0 (LICENSE).
 
-The trained adapter and merged DiT weights published on Hugging Face are Model Derivatives of
+The trained adapter, residual head and merged DiT weights are Model Derivatives of
 ACE Music v1 Flash and are distributed under the ACE Music v1 Flash Community License Agreement
 (LICENSE-MODEL), not under Apache-2.0.
 

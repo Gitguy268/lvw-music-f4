@@ -27,8 +27,10 @@ def run(index, out, extra_seeds, keep_audio):
         return
     runs = out / "runs" / example["id"]
     shutil.rmtree(runs, ignore_errors=True)
-    env = dict(os.environ, PYTHONPATH=str(ROOT / "hook"), AFT_RECORD=str(out), AFT_STEPS="16",
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "hook"), AFT_RECORD=str(out), AFT_STEPS="16", AFT_SAMPLER="ab3",
                AFT_EXTRA_SEEDS=str(extra_seeds), AFT_TIMES=str(out / "times.jsonl"))
+    env.pop("AFT_LORA", None)
+    env.pop("AFT_REFINE", None)
     subprocess.run(
         [sys.executable, "-m", "acemusic.generate", "--models", str(ROOT / "models"),
          "--target", str(ROOT / "models/lm-mlx-4bit"), "--drafter", str(ROOT / "models/no-drafter"),
