@@ -1,0 +1,43 @@
+"""Private Kaggle training. Based on ACE Music v1 Flash by ACE Music (https://acemusic.ai)."""
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+src = Path("/kaggle/temp/f4")
+src.mkdir(parents=True, exist_ok=True)
+os.chdir(src)
+out = Path("/kaggle/working")
+inputs = Path("/kaggle/input")
+folder = next(inputs.rglob("initial.safetensors"))
+with folder.open("rb") as f:
+    assert hashlib.file_digest(f, "sha256").hexdigest() == "START_SHA256"
+data = folder.parent / "data"
+assert len(list(data.glob("win-*.npz"))) == 48
+print("Verified 48 windows and step 64", flush=True)
+
+def run(*cmd):
+    subprocess.run(cmd, check=True)
+
+run("nvidia-smi", "--query-gpu=name,memory.total", "--format=csv")
+py = sys.executable
+run(py, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--retries", "4", "transformers==5.27.1", "peft==0.22.0", "safetensors==0.8.0", "loguru", "py3langid")
+commit = "122a39098aa0854cdb6e2b439d959b79a4b018d7"
+run("git", "init", "-q", "upstream")
+run("git", "-C", "upstream", "-c", "http.version=HTTP/1.1", "fetch", "-q", "--depth=1", "https://github.com/ACE-Music/ACE-Music-V1-Flash.git", commit)
+run("git", "-C", "upstream", "checkout", "-q", "--detach", commit)
+os.environ.update(PYTHONPATH=str(src / "upstream"), ACEMUSIC_PARK_ENCODERS="1", ACEMUSIC_COMPILE="0",
+                  HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_XET="1", HF_HUB_DISABLE_PROGRESS_BARS="1", HF_HUB_DOWNLOAD_TIMEOUT="180")
+run(py, "-c", "import torch,peft,transformers; assert torch.cuda.is_available();print(torch.__version__,transformers.__version__,peft.__version__);import acemusic.backend.pytorch.dit")
+run(py, "-c", """from huggingface_hub import snapshot_download
+snapshot_download("ACE-Music/ACE-Music-V1-Flash",revision="24af681c6be59f85cca8213a898de2e0b854ea04",local_dir="models", allow_patterns=["dit/*","LICENSE"])""")
+with open("models/dit/weights.safetensors", "rb") as f:
+    assert hashlib.file_digest(f,"sha256").hexdigest()=="338b34787ac0dd4b35310de62f6025bd0a1fd4a33e89daf0aa602cc2f1252db9"
+os.environ["HF_HUB_OFFLINE"]="1"
+Path("hook").mkdir(exist_ok=True)
+Path("hook/aft.py").write_text(AFT_SOURCE)
+Path("train.py").write_text(TRAIN_SOURCE)
+run(py, "-u", "train.py", "--data", str(data), "--continue-from", str(folder), "--out", str(out), "--steps", "192", "--save-every", "48", "--lr", "8e-6")
+assert len((out / "train.jsonl").read_text().splitlines()) == 192
+print("Completed 192 updates", flush=True)

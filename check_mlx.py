@@ -83,4 +83,8 @@ rows = [dict(preview=dict(full=2, joins=[2, 2, 2], first=1), joins=dict(full=2, 
 assert summary(rows, "joins")["numeric_pass"]
 rows[0]["joins"]["first"] = 1.02
 assert not summary(rows, "joins")["numeric_pass"]
+rows[0]["kaggle"] = dict(full=1, joins=[1.91] * 3, first=1)
+assert not summary(rows, "kaggle")["numeric_pass"]
+rows[0]["kaggle"]["joins"] = [1.89] * 3
+assert summary(rows, "kaggle")["numeric_pass"]
 print("MLX workflow checks passed")

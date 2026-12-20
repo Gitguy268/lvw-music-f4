@@ -15,8 +15,9 @@ OUT = ROOT / "runs/comparison"
 PROMPTS = (161, 85, 13, 57, 41, 65, 77, 1, 29, 53, 99, 111, 125, 133, 173, 187)
 RESERVE = (9, 91, 145, 153, 167, 179, 193, 199)
 assert len(set(PROMPTS + RESERVE)) == 24 and not set(PROMPTS + RESERVE).intersection(TRAIN + HELDOUT)
-MODES = {**MODES, "teacher": ("ab3", 16), "joins": ("euler", 4)}
-ADAPTER = ROOT / "ckpt/joins/adapter-00064.safetensors"
+MODES = {**MODES, "teacher": ("ab3", 16), "joins": ("euler", 4), "kaggle": ("euler", 4)}
+ADAPTERS = {"joins": ROOT / "ckpt/joins/adapter-00064.safetensors",
+            "kaggle": ROOT / "ckpt/kaggle/adapter-00192.safetensors"}
 
 
 def checkpoint(key, mode):
@@ -31,7 +32,7 @@ def run(cases, mode):
     if not todo:
         return
     preview = mode == "preview"
-    with workers(OUT / mode, merged=preview, adapter=ADAPTER if mode == "joins" else None,
+    with workers(OUT / mode, merged=preview, adapter=ADAPTERS.get(mode),
                  compose=preview, resident=True) as pipe:
         for key, index, seed in todo:
             example = EXAMPLES[index]
@@ -78,7 +79,7 @@ def summary(rows, mode):
     def means(name):
         return {key: float(np.mean([r[name][key] for r in rows])) for key in ("first", "joins", "full")}
     base, new = means("preview"), means(mode)
-    if mode == "joins":
+    if mode in ADAPTERS:
         passed = new["first"] <= 1.01 * base["first"] and new["joins"] <= .95 * base["joins"]
     else:
         passed = new["full"] <= .9 * base["full"]
@@ -87,14 +88,16 @@ def summary(rows, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=CREDIT)
-    parser.add_argument("group", choices=["pilot", "main", "reserve", "quality", "ab3"])
+    parser.add_argument("group", choices=["pilot", "main", "reserve", "quality", "ab3", "kaggle", "kaggle-reserve"])
     args = parser.parse_args()
     cases = [(f"{i:03d}-{s}", i, s) for i in PROMPTS for s in (41, 73)]
-    if args.group == "reserve":
+    if args.group in ("reserve", "kaggle-reserve"):
         cases = [(f"{i:03d}-97", i, 97) for i in RESERVE]
     if args.group in ("pilot", "quality"):
         cases = cases[:4:2]
     modes = ["final", "midpoint"] if args.group == "quality" else ["joins"]
+    if args.group.startswith("kaggle"):
+        modes = ["kaggle"]
     if args.group == "ab3":
         cases = cases[::2]  # One fixed seed for every main prompt.
         modes = ["final"]

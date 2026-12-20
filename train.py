@@ -1,4 +1,4 @@
-"""Train the 4-step student: a LoRA on the Flash DiT backbone, PyTorch on Metal (MPS).
+"""Train the 4-step student: a LoRA on the Flash DiT backbone, PyTorch on Metal or CUDA.
 
     python train.py [--steps 1000] [--data data/train] [--out ckpt]
 
@@ -71,7 +71,7 @@ def load_windows(data):
     return windows
 
 
-def example(w, k, grid, silence, device):
+def example(w, k, grid, silence, device, dtype):
     """Student input at node k and the teacher's mean velocity to node k+1, as tensors."""
     states = torch.from_numpy(w["states"]).to(device)
     frames, locked = states.shape[1], len(w["reference"]) - int(w["redo"])
@@ -87,14 +87,14 @@ def example(w, k, grid, silence, device):
         chunk_mask=torch.ones(frames, dtype=torch.long, device=device),
         music_tokens=torch.from_numpy(w["ids"]).long().to(device),
         time=torch.tensor([t0], device=device),
-        prompt=torch.from_numpy(w["prompt"]).to(device, torch.bfloat16)[None],
-        lyric=torch.from_numpy(w["lyric"]).to(device, torch.bfloat16)[None],
+        prompt=torch.from_numpy(w["prompt"]).to(device, dtype)[None],
+        lyric=torch.from_numpy(w["lyric"]).to(device, dtype)[None],
     )
     return inputs, target, locked
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(epilog="Based on ACE Music v1 Flash by ACE Music (https://acemusic.ai).")
     ap.add_argument("--data", type=Path, default=ROOT / "data/train")
     ap.add_argument("--out", type=Path, default=ROOT / "ckpt")
     ap.add_argument("--models", type=Path, default=ROOT / "models")
@@ -107,7 +107,10 @@ def main():
     if args.continue_from and args.out.resolve() in ((ROOT / "ckpt").resolve(), args.continue_from.resolve().parent):
         ap.error("choose a separate --out for continuation training")
     args.out.mkdir(parents=True, exist_ok=True)
-    device = "mps"
+    device = "cuda" if torch.cuda.is_available() else "mps"
+    # T4 has no native bfloat16. Keep its projections in float32 to avoid overflow.
+    mixed = device == "mps" or torch.cuda.get_device_capability()[0] >= 8
+    dtype = torch.bfloat16 if mixed else torch.float32
 
     windows = load_windows(args.data)
     print(f"{len(windows)} windows", flush=True)
@@ -115,6 +118,8 @@ def main():
     grid = euler_times(TEACHER_STEPS, shift).tolist()
     dit = load_student(args.models, args.rank, device)
     model = dit.model
+    if not mixed:
+        model.float()
     if args.continue_from:
         if not windows or any(len(w["reference"]) != 256 or len(w["ids"]) != 768 for w in windows):
             ap.error("expected full continuation windows from continuations.py")
@@ -159,8 +164,8 @@ def main():
         else:
             w = rng.choice(windows)
             k = rng.randrange(STUDENT_STEPS)
-        inputs, target, locked = example(w, k, grid, dit.silence, device)
-        with torch.autocast("mps", dtype=torch.bfloat16):
+        inputs, target, locked = example(w, k, grid, dit.silence, device, dtype)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=mixed):
             pred = model(**inputs).float()
         error = (pred[locked:] - target[locked:]).pow(2)
         loss = error.mean()
@@ -170,7 +175,7 @@ def main():
         if not torch.isfinite(loss):
             raise FloatingPointError(f"non-finite loss at step {step + 1}")
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
         opt.step()
         sched.step()
         opt.zero_grad(set_to_none=True)
