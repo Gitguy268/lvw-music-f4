@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from peft import LoraConfig, inject_adapter_in_model
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
 from torch.utils.checkpoint import checkpoint
 
 import acemusic.backend.pytorch.dit_tower as dit_tower
@@ -102,7 +102,10 @@ def main():
     ap.add_argument("--rank", type=int, default=32)
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--save-every", type=int, default=100)
+    ap.add_argument("--continue-from", type=Path, help="f4 adapter for a continuation-only training run")
     args = ap.parse_args()
+    if args.continue_from and args.out.resolve() in ((ROOT / "ckpt").resolve(), args.continue_from.resolve().parent):
+        ap.error("choose a separate --out for continuation training")
     args.out.mkdir(parents=True, exist_ok=True)
     device = "mps"
 
@@ -112,6 +115,21 @@ def main():
     grid = euler_times(TEACHER_STEPS, shift).tolist()
     dit = load_student(args.models, args.rank, device)
     model = dit.model
+    if args.continue_from:
+        if not windows or any(len(w["reference"]) != 256 or len(w["ids"]) != 768 for w in windows):
+            ap.error("expected full continuation windows from continuations.py")
+        initial = load_file(args.continue_from)
+        current, _ = adapter_state(model, args.rank)
+        if current.keys() != initial.keys():
+            raise ValueError("adapter targets do not match")
+        with torch.no_grad():
+            for name, p in model.transformer.named_parameters():
+                if p.requires_grad:
+                    key = "model.transformer." + name.removesuffix(".default.weight")
+                    if initial[key].shape != p.shape:
+                        raise ValueError(f"adapter rank mismatch at {name}")
+                    p.copy_(initial[key])
+        del initial, current
     refiner = dit_tower._refiner_layer
     dit_tower._refiner_layer = lambda *a: checkpoint(refiner, *a, use_reentrant=False)
     for layer in model.transformer.layers[:18]:
@@ -131,14 +149,26 @@ def main():
         start = state["step"]
         print("resumed at", start, flush=True)
     rng = random.Random(start)
+    if args.continue_from:
+        order = [(w, k) for w in windows for k in range(STUDENT_STEPS)]
+        random.Random(42).shuffle(order)
     log = open(args.out / "train.jsonl", "a")
     for step in range(start, args.steps):
-        w = rng.choice(windows)
-        k = rng.randrange(STUDENT_STEPS)
+        if args.continue_from:
+            w, k = order[step % len(order)]
+        else:
+            w = rng.choice(windows)
+            k = rng.randrange(STUDENT_STEPS)
         inputs, target, locked = example(w, k, grid, dit.silence, device)
         with torch.autocast("mps", dtype=torch.bfloat16):
             pred = model(**inputs).float()
-        loss = (pred[locked:] - target[locked:]).pow(2).mean()
+        error = (pred[locked:] - target[locked:]).pow(2)
+        loss = error.mean()
+        if args.continue_from:
+            # Give the editable overlap and first two new seconds half of the objective.
+            loss = 0.5 * (loss + error[:int(w["redo"]) + 50].mean())
+        if not torch.isfinite(loss):
+            raise FloatingPointError(f"non-finite loss at step {step + 1}")
         loss.backward()
         torch.nn.utils.clip_grad_norm_(params, 1.0)
         opt.step()

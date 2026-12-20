@@ -12,3 +12,4 @@ release/
 results/student-song/
 results/student-song-times.jsonl
 results/samples/
+runs/
