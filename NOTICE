@@ -8,6 +8,11 @@ The trained adapter, residual head and merged DiT weights are Model Derivatives 
 ACE Music v1 Flash and are distributed under the ACE Music v1 Flash Community License Agreement
 (LICENSE-MODEL), not under Apache-2.0.
 
+Lucas Van De Weerd modified the original f4 LoRA on 2026-12-20 to create
+experiments/continuation/adapter.safetensors, then trained it further on
+Kaggle to create experiments/kaggle/adapter.safetensors. Both experimental
+adapters are based on ACE Music v1 Flash. The original weights are unchanged.
+
 ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License Agreement, Copyright © 2026 TimeDomain, Inc. All Rights Reserved.
 
 ACE Music: https://acemusic.ai

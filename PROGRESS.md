@@ -41,3 +41,15 @@ Trained the optional 640 coefficient correction on 16 windows. The paired test p
 | --- | ---: | ---: | ---: | ---: |
 | All 24 | 0.1343 | 0.1302 | 3.126 dB | 3.065 dB |
 | 16 continuations including tails | 0.1408 | 0.1365 | 3.317 dB | 3.247 dB |
+
+## 2026-12-20
+
+| Mean join distance in dB | Original f4 | Mac adapter | Kaggle adapter |
+| --- | ---: | ---: | ---: |
+| 32 main renders | 2.823 | 2.820 | 2.807 |
+| 8 reserved renders | 2.739 | 2.714 | 2.687 |
+
+- Both continuation checkpoints missed the 5% target. The optional refinement and original weights remain unchanged.
+- The faster WAV export passed the warm timing and waveform tests. Playing immediately failed the three minute buffering test.
+- Eight-pass replay passed on 16 songs. The initial two-song pilot fell short. Midpoint was tested on the two pilot songs.
+- The separate offline ACE-Step cover retained 32 out of 32 notes and 120 BPM on a synthesized phrase.
